@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { callServerAIJson, getAIStatus, StructuredAIError } from "@/lib/ai-server";
+import {
+  callServerAIJson,
+  type ClientGeminiOverride,
+  extractClientGeminiOverride,
+  getAIStatus,
+  StructuredAIError,
+} from "@/lib/ai-server";
 import type { ArchitectureVariation, StudioConfiguration, UILanguage } from "@/types/studio";
 
 export async function POST(req: Request) {
@@ -7,6 +13,7 @@ export async function POST(req: Request) {
     const body = (await req.json()) as {
       config?: StudioConfiguration;
       uiLanguage?: UILanguage;
+      geminiConfig?: ClientGeminiOverride;
     };
 
     if (!body?.config || !body.config.sceneDescription.trim()) {
@@ -16,8 +23,9 @@ export async function POST(req: Request) {
       );
     }
 
+    const clientOverride = extractClientGeminiOverride(req, body);
     const status = getAIStatus();
-    if (!status.connected || !status.validated) {
+    if ((!status.connected || !status.validated) && !clientOverride?.apiKey) {
       return NextResponse.json(
         { error: status.message, code: "AI_NOT_CONFIGURED" },
         { status: 503 }
@@ -77,6 +85,7 @@ Return ONLY valid JSON matching this exact shape:
     }>({
       userPrompt: promptInstruction,
       feature: "analyzeScene",
+      clientOverride,
     });
 
     if (!Array.isArray(data?.variations) || data.variations.length !== 5) {

@@ -487,3 +487,92 @@ export async function probeGeminiModelAccess(
     };
   }
 }
+
+export async function probeGeminiModelsWithFallback(
+  apiKey: string,
+  availableModels: GeminiModelInfo[],
+  preferredModelId?: string | null,
+  allowFallback = true
+): Promise<{
+  passed: boolean;
+  activeModelId: string;
+  probeResult: GeminiSingleModelTestResult;
+  testedModels: Record<string, GeminiSingleModelTestResult>;
+  failedModelIds: string[];
+  fallbackFrom?: string;
+}> {
+  const rankedFree = rankModelsForFeature(availableModels, "sceneGeneration").filter(
+    (m) => m.freeTierPreferred !== false
+  );
+  const rankedAll = rankModelsForFeature(availableModels, "sceneGeneration");
+
+  const candidates: string[] = [];
+  if (preferredModelId && availableModels.some((m) => m.actualModelId === preferredModelId)) {
+    candidates.push(preferredModelId);
+  }
+  if (allowFallback) {
+    for (const m of rankedFree) {
+      if (!candidates.includes(m.actualModelId)) {
+        candidates.push(m.actualModelId);
+      }
+      if (candidates.length >= 6) break;
+    }
+    if (candidates.length < 3) {
+      for (const m of rankedAll) {
+        if (!candidates.includes(m.actualModelId)) {
+          candidates.push(m.actualModelId);
+        }
+        if (candidates.length >= 6) break;
+      }
+    }
+  }
+
+  if (candidates.length === 0 && availableModels.length > 0) {
+    candidates.push(availableModels[0].actualModelId);
+  }
+
+  const testedModels: Record<string, GeminiSingleModelTestResult> = {};
+  const failedModelIds: string[] = [];
+  const firstCandidate = candidates[0] || "";
+  let lastResult: GeminiSingleModelTestResult = {
+    modelId: firstCandidate,
+    passed: false,
+    status: "NO AVAILABLE MODEL",
+    latencyMs: 0,
+    message: "Tidak ada model Gemini yang tersedia untuk diuji.",
+    testedAt: new Date().toISOString(),
+  };
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidateId = candidates[i];
+    const result = await probeGeminiModelAccess(apiKey, candidateId);
+    testedModels[candidateId] = result;
+    lastResult = result;
+
+    if (result.passed) {
+      return {
+        passed: true,
+        activeModelId: candidateId,
+        probeResult: result,
+        testedModels,
+        failedModelIds,
+        fallbackFrom: i > 0 ? firstCandidate : undefined,
+      };
+    }
+
+    failedModelIds.push(candidateId);
+
+    // Stop immediately on key/permission errors; retrying other models won't help
+    if (result.status === "INVALID API KEY" || result.status === "PERMISSION DENIED") {
+      break;
+    }
+  }
+
+  return {
+    passed: false,
+    activeModelId: firstCandidate,
+    probeResult: lastResult,
+    testedModels,
+    failedModelIds,
+  };
+}

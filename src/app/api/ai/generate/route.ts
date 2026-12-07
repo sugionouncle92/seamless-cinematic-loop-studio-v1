@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { VIDEO_MODEL_PROFILES } from "@/data/knowledge-base";
-import { callServerAIJson, getAIStatus, StructuredAIError } from "@/lib/ai-server";
+import {
+  callServerAIJson,
+  type ClientGeminiOverride,
+  extractClientGeminiOverride,
+  getAIStatus,
+  StructuredAIError,
+} from "@/lib/ai-server";
 import { runDeterministicConsistencyEngine } from "@/lib/consistency-engine";
 import { validateStudioConfiguration } from "@/lib/studio-engine";
 import type { GeneratedPromptOutput, StudioConfiguration } from "@/types/studio";
@@ -11,6 +17,7 @@ export async function POST(req: Request) {
       action?: "analyze-scene" | "generate-prompt";
       config?: StudioConfiguration;
       uiLanguage?: "id" | "en";
+      geminiConfig?: ClientGeminiOverride;
     };
 
     if (!body?.config) {
@@ -20,8 +27,9 @@ export async function POST(req: Request) {
       );
     }
 
+    const clientOverride = extractClientGeminiOverride(req, body);
     const status = getAIStatus();
-    if (!status.connected) {
+    if (!status.connected && !clientOverride?.apiKey) {
       return NextResponse.json(
         {
           error: status.message,
@@ -112,6 +120,7 @@ Return ONLY valid JSON matching this exact TypeScript shape:
     >({
       userPrompt: promptInstruction,
       feature: body.action === "analyze-scene" ? "analyzeScene" : "sceneGeneration",
+      clientOverride,
     });
 
     const optimizationReport = data.optimizationReport?.checks?.length

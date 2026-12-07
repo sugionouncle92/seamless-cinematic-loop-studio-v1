@@ -170,7 +170,30 @@ export async function fetchAvailableGeminiModels(apiKey: string): Promise<Gemini
   return fetchOfficialGeminiModels(apiKey);
 }
 
-function getEffectiveGeminiCredentials(): {
+export interface ClientGeminiOverride {
+  apiKey?: string;
+  temperature?: number;
+  featureRouting?: Partial<GeminiFeatureRouting>;
+  availableModels?: GeminiModelInfo[];
+}
+
+export function extractClientGeminiOverride(
+  req: Request,
+  body?: { geminiConfig?: ClientGeminiOverride } | null
+): ClientGeminiOverride | undefined {
+  const headerKey = req.headers.get("x-gemini-api-key")?.trim();
+  const cfg = body?.geminiConfig;
+  const apiKey = cfg?.apiKey?.trim() || headerKey;
+  if (!apiKey) return undefined;
+  return {
+    apiKey,
+    temperature: typeof cfg?.temperature === "number" ? cfg.temperature : undefined,
+    featureRouting: cfg?.featureRouting,
+    availableModels: Array.isArray(cfg?.availableModels) ? cfg.availableModels : undefined,
+  };
+}
+
+function getEffectiveGeminiCredentials(clientOverride?: ClientGeminiOverride): {
   apiKey: string | null;
   validated: boolean;
   source: "env" | "user-config" | "none";
@@ -181,6 +204,26 @@ function getEffectiveGeminiCredentials(): {
 } {
   const envKey = process.env.GEMINI_API_KEY?.trim();
   const fileCfg = readServerAIConfig();
+
+  if (clientOverride?.apiKey?.trim()) {
+    const availableModels =
+      clientOverride.availableModels && clientOverride.availableModels.length > 0
+        ? clientOverride.availableModels
+        : fileCfg?.geminiApiKey?.trim() === clientOverride.apiKey.trim()
+          ? fileCfg.availableModels ?? []
+          : [];
+    const overrides = clientOverride.featureRouting ?? fileCfg?.featureRouting ?? {};
+    const featureRouting = selectIntelligentFeatureRouting(availableModels, overrides);
+    return {
+      apiKey: clientOverride.apiKey.trim(),
+      validated: availableModels.length > 0,
+      source: "user-config",
+      availableModels,
+      featureRouting,
+      overrides,
+      lastError: null,
+    };
+  }
 
   if (envKey) {
     const availableModels = fileCfg?.availableModels ?? [];
@@ -321,6 +364,7 @@ interface CallAIOptions {
   feature?: GeminiFeatureKey;
   imageBase64?: string;
   imageMimeType?: string;
+  clientOverride?: ClientGeminiOverride;
 }
 
 export class StructuredAIError extends Error {
@@ -339,13 +383,16 @@ export async function callServerAIJson<T>({
   feature = "sceneGeneration",
   imageBase64,
   imageMimeType,
+  clientOverride,
 }: CallAIOptions): Promise<{
   data: T;
   modelLabel: string;
   fallbackInfo?: GeminiFallbackInfo;
 }> {
   const status = getAIStatus();
-  if (!status.connected || !status.validated) {
+  const overrideKey = clientOverride?.apiKey?.trim();
+
+  if ((!status.connected || !status.validated) && !overrideKey) {
     throw new StructuredAIError(
       {
         category: "API Key Invalid",
@@ -358,18 +405,31 @@ export async function callServerAIJson<T>({
     );
   }
 
-  if (status.provider === "gemini") {
-    const gemini = getEffectiveGeminiCredentials();
+  if (status.provider === "gemini" || overrideKey) {
+    const gemini = getEffectiveGeminiCredentials(clientOverride);
     const fileCfg = readServerAIConfig();
     const activeTemp =
-      typeof fileCfg?.temperature === "number" ? fileCfg.temperature : 0.4;
+      typeof clientOverride?.temperature === "number"
+        ? clientOverride.temperature
+        : typeof fileCfg?.temperature === "number"
+          ? fileCfg.temperature
+          : 0.4;
     const apiKey = gemini.apiKey!;
-    const availableOnly = gemini.availableModels.filter(
+
+    let availableModels = gemini.availableModels;
+    if (availableModels.length === 0) {
+      availableModels = await fetchOfficialGeminiModels(apiKey);
+    }
+    const availableOnly = availableModels.filter(
       (m) => m.availabilityStatus === "available"
     );
 
+    const effectiveRouting = selectIntelligentFeatureRouting(
+      availableOnly,
+      clientOverride?.featureRouting ?? gemini.overrides
+    );
     const rankedCandidates = rankModelsForFeature(availableOnly, feature);
-    const primaryId = gemini.featureRouting[feature] || rankedCandidates[0]?.actualModelId;
+    const primaryId = effectiveRouting[feature] || rankedCandidates[0]?.actualModelId;
 
     if (!primaryId) {
       throw new StructuredAIError(
@@ -393,7 +453,7 @@ export async function callServerAIJson<T>({
             m.tierCategory !== "PAID / BILLING REQUIRED"
         )
         .map((m) => m.actualModelId)
-        .slice(0, 2),
+        .slice(0, 5),
     ];
 
     let lastDiagnostic: (GeminiErrorDiagnostic & { canFallback: boolean }) | null = null;

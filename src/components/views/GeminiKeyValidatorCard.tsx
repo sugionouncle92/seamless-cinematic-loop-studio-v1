@@ -40,6 +40,7 @@ export function GeminiKeyValidatorCard() {
     setKeyTestReport,
     setIsInitializingEngine,
     setSavedFeatureRouting,
+    setAIStatus,
     checkAIStatus,
     showToast,
   } = useStudioStore();
@@ -145,6 +146,7 @@ export function GeminiKeyValidatorCard() {
       });
       const data = (await res.json()) as {
         report?: GeminiApiKeyTestReport;
+        status?: AIStatusResponse;
         error?: string;
       };
       if (!data.report) {
@@ -159,10 +161,14 @@ export function GeminiKeyValidatorCard() {
       if (data.report.status !== "CONNECTED / VALID" && data.report.errorMessage) {
         setLocalError(`${data.report.status}: ${data.report.errorMessage}`);
       }
-      await checkAIStatus();
+      if (data.status) {
+        setAIStatus(data.status);
+      } else {
+        await checkAIStatus();
+      }
       showToast(
         data.report.status === "CONNECTED / VALID"
-          ? `${isEn ? "Connected" : "Terhubung"} · ${data.report.detectedCount} model terdeteksi.`
+          ? `${isEn ? "Connected" : "Terhubung"} · ${data.report.detectedCount} model terdeteksi (${data.report.recommendedModel || "-"}).`
           : data.report.status
       );
     } catch (err) {
@@ -217,7 +223,11 @@ export function GeminiKeyValidatorCard() {
       });
       const data = (await res.json()) as { status?: AIStatusResponse; error?: string };
       if (!res.ok || !data.status) {
-        await checkAIStatus();
+        if (data.status) {
+          setAIStatus(data.status);
+        } else {
+          await checkAIStatus();
+        }
         throw new Error(
           data.error ||
             (isEn
@@ -226,12 +236,17 @@ export function GeminiKeyValidatorCard() {
         );
       }
 
+      const activeModel =
+        (!autoSelect && selectedModel) || data.status.model || "";
+      if (autoSelect && data.status.model) {
+        setSelectedModel(data.status.model);
+      }
       setSavedGeminiCredentials(
         trimmed,
-        selectedModel || data.status.model || "",
-        nextRouting
+        activeModel,
+        autoSelect ? data.status.featureRouting ?? {} : nextRouting
       );
-      await checkAIStatus();
+      setAIStatus(data.status);
       showToast(
         isEn
           ? `Settings saved (${data.status.availableModels?.length ?? 0} models ready).`
@@ -258,12 +273,17 @@ export function GeminiKeyValidatorCard() {
     if (aiStatus?.apiKeyValid && inputVal.trim()) {
       setIsInitializingEngine(true);
       try {
-        await fetch("/api/ai/config", {
+        const res = await fetch("/api/ai/config", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ resetAuto: true }),
         });
-        await checkAIStatus();
+        const data = (await res.json()) as { status?: AIStatusResponse };
+        if (data.status) {
+          setAIStatus(data.status);
+        } else {
+          await checkAIStatus();
+        }
       } finally {
         setIsInitializingEngine(false);
       }

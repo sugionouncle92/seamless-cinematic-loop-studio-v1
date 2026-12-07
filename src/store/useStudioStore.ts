@@ -102,6 +102,7 @@ interface StudioState {
   clearError: () => void;
   showToast: (msg: string) => void;
   checkAIStatus: () => Promise<void>;
+  setAIStatus: (status: AIStatusResponse | null) => void;
   setIsInitializingEngine: (val: boolean) => void;
   setSavedGeminiCredentials: (
     apiKey: string,
@@ -296,6 +297,8 @@ export const useStudioStore = create<StudioState>()(
         }
       },
 
+      setAIStatus: (status) => set({ aiStatus: status }),
+
       setIsInitializingEngine: (val) => set({ isInitializingEngine: val }),
 
       setSavedGeminiCredentials: (apiKey, model, featureRouting) =>
@@ -371,7 +374,7 @@ export const useStudioStore = create<StudioState>()(
           const statusRes = await fetch("/api/ai/status", { cache: "no-store" });
           const currentStatus = (await statusRes.json()) as AIStatusResponse;
           if (!currentStatus.connected || currentStatus.source === "user-config") {
-            await fetch("/api/ai/config", {
+            const cfgRes = await fetch("/api/ai/config", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -380,11 +383,16 @@ export const useStudioStore = create<StudioState>()(
                 featureRouting: savedFeatureRouting,
               }),
             });
+            const cfgData = (await cfgRes.json()) as { status?: AIStatusResponse };
+            if (cfgData.status) {
+              set({ aiStatus: cfgData.status });
+              return;
+            }
           }
+          set({ aiStatus: currentStatus });
         } catch {
-          // ignore network error during startup sync
-        } finally {
           await get().checkAIStatus();
+        } finally {
           set({ isInitializingEngine: false });
         }
       },
@@ -412,6 +420,16 @@ export const useStudioStore = create<StudioState>()(
               action,
               config,
               uiLanguage: get().settings.uiLanguage,
+              geminiConfig: get().savedGeminiApiKey.trim()
+                ? {
+                    apiKey: get().savedGeminiApiKey.trim(),
+                    temperature: get().settings.analyticTemperature ?? 0.4,
+                    featureRouting: get().savedFeatureRouting,
+                    availableModels:
+                      get().primaryKeyTestReport?.availableModels ??
+                      get().aiStatus?.availableModels,
+                  }
+                : undefined,
             }),
           });
           const data = (await res.json()) as {
@@ -480,6 +498,16 @@ export const useStudioStore = create<StudioState>()(
             body: JSON.stringify({
               config,
               uiLanguage: get().settings.uiLanguage,
+              geminiConfig: get().savedGeminiApiKey.trim()
+                ? {
+                    apiKey: get().savedGeminiApiKey.trim(),
+                    temperature: get().settings.analyticTemperature ?? 0.4,
+                    featureRouting: get().savedFeatureRouting,
+                    availableModels:
+                      get().primaryKeyTestReport?.availableModels ??
+                      get().aiStatus?.availableModels,
+                  }
+                : undefined,
             }),
           });
           const data = (await res.json()) as {
@@ -542,6 +570,16 @@ export const useStudioStore = create<StudioState>()(
               rawPrompt,
               config: get().config,
               uiLanguage: get().settings.uiLanguage,
+              geminiConfig: get().savedGeminiApiKey.trim()
+                ? {
+                    apiKey: get().savedGeminiApiKey.trim(),
+                    temperature: get().settings.analyticTemperature ?? 0.4,
+                    featureRouting: get().savedFeatureRouting,
+                    availableModels:
+                      get().primaryKeyTestReport?.availableModels ??
+                      get().aiStatus?.availableModels,
+                  }
+                : undefined,
             }),
           });
           const data = (await res.json()) as {
@@ -612,6 +650,16 @@ export const useStudioStore = create<StudioState>()(
               videoConfig: get().referenceVideoConfig,
               cameraControl: get().referenceCameraControl,
               weatherControl: get().referenceWeatherControl,
+              geminiConfig: get().savedGeminiApiKey.trim()
+                ? {
+                    apiKey: get().savedGeminiApiKey.trim(),
+                    temperature: get().settings.analyticTemperature ?? 0.4,
+                    featureRouting: get().savedFeatureRouting,
+                    availableModels:
+                      get().primaryKeyTestReport?.availableModels ??
+                      get().aiStatus?.availableModels,
+                  }
+                : undefined,
             }),
           });
           const data = (await res.json()) as {
@@ -671,7 +719,20 @@ export const useStudioStore = create<StudioState>()(
           const res = await fetch("/api/ai/architecture-variations", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ config, uiLanguage: lang }),
+            body: JSON.stringify({
+              config,
+              uiLanguage: lang,
+              geminiConfig: get().savedGeminiApiKey.trim()
+                ? {
+                    apiKey: get().savedGeminiApiKey.trim(),
+                    temperature: get().settings.analyticTemperature ?? 0.4,
+                    featureRouting: get().savedFeatureRouting,
+                    availableModels:
+                      get().primaryKeyTestReport?.availableModels ??
+                      get().aiStatus?.availableModels,
+                  }
+                : undefined,
+            }),
           });
           const data = (await res.json()) as {
             variations?: ArchitectureVariation[];

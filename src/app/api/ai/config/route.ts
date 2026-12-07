@@ -9,6 +9,7 @@ import {
 } from "@/lib/ai-server";
 import {
   probeGeminiModelAccess,
+  probeGeminiModelsWithFallback,
   selectIntelligentFeatureRouting,
 } from "@/lib/gemini-models";
 import type { GeminiFeatureRouting } from "@/types/studio";
@@ -46,14 +47,31 @@ export async function POST(req: Request) {
       );
     }
 
-    const featureRouting = selectIntelligentFeatureRouting(
+    const hasExplicitOverrides = Boolean(
+      body?.featureRouting && Object.keys(body.featureRouting).length > 0
+    );
+    const initialRouting = selectIntelligentFeatureRouting(
       availableModels,
       body?.featureRouting
     );
-    const activeModel = featureRouting.sceneGeneration || availableModels[0].actualModelId;
+    const preferredModel = initialRouting.sceneGeneration || availableModels[0].actualModelId;
 
-    // Verify actual access to the selected model before marking AI ENGINE CONNECTED / VALIDATED
-    const probe = await probeGeminiModelAccess(apiKey, activeModel);
+    // Verify actual access (with automatic Free-Tier fallback when auto-selecting)
+    const probeOutcome = await probeGeminiModelsWithFallback(
+      apiKey,
+      availableModels,
+      preferredModel,
+      !hasExplicitOverrides
+    );
+    const probe = probeOutcome.probeResult;
+
+    const healthyModels = availableModels.filter(
+      (m) => !probeOutcome.failedModelIds.includes(m.actualModelId)
+    );
+    const routingPool = healthyModels.length > 0 ? healthyModels : availableModels;
+    const featureRouting = hasExplicitOverrides
+      ? initialRouting
+      : selectIntelligentFeatureRouting(routingPool);
 
     if (!probe.passed) {
       const isModelAccessErr =

@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
-import { writeServerAIConfig } from "@/lib/ai-server";
+import { getAIStatus, writeServerAIConfig } from "@/lib/ai-server";
 import {
   buildModelRecommendations,
   fetchOfficialGeminiModels,
   probeGeminiModelAccess,
+  probeGeminiModelsWithFallback,
   selectIntelligentFeatureRouting,
 } from "@/lib/gemini-models";
 import type {
@@ -162,20 +163,40 @@ export async function POST(req: Request) {
     }
 
     const recommendations = buildModelRecommendations(availableModels);
-    const targetModelId =
+    const preferredModelId =
       body.modelId && availableModels.some((m) => m.actualModelId === body.modelId)
         ? body.modelId
         : recommendations.bestOverall || availableModels[0].actualModelId;
     const compatibleModels = availableModels.map((m) => m.actualModelId);
 
-    const probeResult = await probeGeminiModelAccess(apiKey, targetModelId);
+    // Allow automatic fallback across Free-Tier models when no explicit modelId was forced
+    const allowFallback = !body.modelId;
+    const probeOutcome = await probeGeminiModelsWithFallback(
+      apiKey,
+      availableModels,
+      preferredModelId,
+      allowFallback
+    );
+    const probeResult = probeOutcome.probeResult;
+    const activeModelId = probeOutcome.activeModelId;
+
+    const healthyModels = availableModels.filter(
+      (m) => !probeOutcome.failedModelIds.includes(m.actualModelId)
+    );
+    const routingPool = healthyModels.length > 0 ? healthyModels : availableModels;
 
     // Synchronize active server engine state ONLY when testing Primary Key (if requested)
+    let syncedStatus = undefined;
     if (keySlot === "primary" && body.syncActiveEngine) {
-      const routing = selectIntelligentFeatureRouting(availableModels, {
-        sceneGeneration: targetModelId,
-        analyzeScene: targetModelId,
-      });
+      const routing = selectIntelligentFeatureRouting(
+        routingPool,
+        body.modelId
+          ? {
+              sceneGeneration: activeModelId,
+              analyzeScene: activeModelId,
+            }
+          : undefined
+      );
       writeServerAIConfig({
         geminiApiKey: apiKey,
         validated: probeResult.passed,
@@ -190,6 +211,7 @@ export async function POST(req: Request) {
         featureRouting: routing,
         lastError: null,
       });
+      syncedStatus = getAIStatus();
     }
 
     return NextResponse.json({
@@ -202,12 +224,15 @@ export async function POST(req: Request) {
         detectedCount: availableModels.length,
         availableModels,
         compatibleModels,
-        recommendedModel: targetModelId,
-        testedModels: {
-          [targetModelId]: probeResult,
-        },
-        errorMessage: probeResult.passed ? undefined : probeResult.message,
+        recommendedModel: activeModelId,
+        testedModels: probeOutcome.testedModels,
+        errorMessage: probeResult.passed
+          ? probeOutcome.fallbackFrom
+            ? `Model utama (${probeOutcome.fallbackFrom}) sedang gangguan/limit; otomatis dialihkan ke ${activeModelId}.`
+            : undefined
+          : probeResult.message,
       } satisfies GeminiApiKeyTestReport,
+      status: syncedStatus,
     });
   } catch (error) {
     const msg = error instanceof Error ? error.message : "Pengujian gagal.";

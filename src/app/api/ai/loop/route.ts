@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { VIDEO_MODEL_PROFILES } from "@/data/knowledge-base";
-import { callServerAIJson, getAIStatus, StructuredAIError } from "@/lib/ai-server";
+import {
+  callServerAIJson,
+  type ClientGeminiOverride,
+  extractClientGeminiOverride,
+  getAIStatus,
+  StructuredAIError,
+} from "@/lib/ai-server";
 import type { LoopEngineeringReport, StudioConfiguration } from "@/types/studio";
 
 export async function POST(req: Request) {
@@ -8,13 +14,15 @@ export async function POST(req: Request) {
     const body = (await req.json()) as {
       config?: StudioConfiguration;
       uiLanguage?: "id" | "en";
+      geminiConfig?: ClientGeminiOverride;
     };
     if (!body?.config) {
       return NextResponse.json({ error: "Konfigurasi studio wajib diisi." }, { status: 400 });
     }
 
+    const clientOverride = extractClientGeminiOverride(req, body);
     const status = getAIStatus();
-    if (!status.connected) {
+    if (!status.connected && !clientOverride?.apiKey) {
       return NextResponse.json({ error: status.message, code: "AI_NOT_CONFIGURED" }, { status: 503 });
     }
 
@@ -62,6 +70,7 @@ Return ONLY valid JSON matching:
     const { data, fallbackInfo } = await callServerAIJson<Omit<LoopEngineeringReport, "engineMode">>({
       userPrompt: instruction,
       feature: "loopEngineering",
+      clientOverride,
     });
 
     return NextResponse.json({

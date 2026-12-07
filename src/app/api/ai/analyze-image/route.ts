@@ -5,7 +5,13 @@ import {
   DEFAULT_STUDIO_CONFIG,
   VIDEO_MODEL_PROFILES,
 } from "@/data/knowledge-base";
-import { callServerAIJson, getAIStatus, StructuredAIError } from "@/lib/ai-server";
+import {
+  callServerAIJson,
+  type ClientGeminiOverride,
+  extractClientGeminiOverride,
+  getAIStatus,
+  StructuredAIError,
+} from "@/lib/ai-server";
 import type {
   ReferenceCameraControl,
   ReferenceImageAnalysis,
@@ -148,6 +154,7 @@ export async function POST(req: Request) {
       videoConfig?: Partial<VideoConfiguration>;
       cameraControl?: Partial<ReferenceCameraControl>;
       weatherControl?: Partial<ReferenceWeatherControl>;
+      geminiConfig?: ClientGeminiOverride;
     };
 
     if (!body?.imageBase64 || !body?.mimeType) {
@@ -157,8 +164,9 @@ export async function POST(req: Request) {
       );
     }
 
+    const clientOverride = extractClientGeminiOverride(req, body);
     const status = getAIStatus();
-    if (!status.connected) {
+    if (!status.connected && !clientOverride?.apiKey) {
       return NextResponse.json({ error: status.message, code: "AI_NOT_CONFIGURED" }, { status: 503 });
     }
 
@@ -290,6 +298,7 @@ Return ONLY valid JSON matching:
       feature: "visionAnalysis",
       imageBase64: body.imageBase64,
       imageMimeType: body.mimeType,
+      clientOverride,
     });
 
     const reconciled = reconcileReferenceAnalysis(data, videoConfig, isLockedStaticCamera);
