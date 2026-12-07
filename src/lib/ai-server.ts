@@ -443,18 +443,32 @@ export async function callServerAIJson<T>({
       );
     }
 
-    const candidateQueue = [
-      primaryId,
-      ...rankedCandidates
-        // Never silently fall back to a PAID / BILLING REQUIRED model
-        .filter(
-          (m) =>
-            m.actualModelId !== primaryId &&
-            m.tierCategory !== "PAID / BILLING REQUIRED"
-        )
-        .map((m) => m.actualModelId)
-        .slice(0, 5),
-    ];
+    const freeFallbacks = rankedCandidates.filter(
+      (m) =>
+        m.actualModelId !== primaryId &&
+        m.tierCategory !== "PAID / BILLING REQUIRED"
+    );
+    const getFamilyKey = (id: string) => {
+      const m = id.match(/gemini-(\d+(?:\.\d+)?)/i);
+      return m ? m[1] : id;
+    };
+    const seenFamilies = new Set<string>([getFamilyKey(primaryId)]);
+    const diverseFallbacks: string[] = [];
+    for (const m of freeFallbacks) {
+      const fam = getFamilyKey(m.actualModelId);
+      if (!seenFamilies.has(fam)) {
+        seenFamilies.add(fam);
+        diverseFallbacks.push(m.actualModelId);
+      }
+    }
+    for (const m of freeFallbacks) {
+      if (!diverseFallbacks.includes(m.actualModelId)) {
+        diverseFallbacks.push(m.actualModelId);
+      }
+      if (diverseFallbacks.length >= 5) break;
+    }
+
+    const candidateQueue = [primaryId, ...diverseFallbacks.slice(0, 5)];
 
     let lastDiagnostic: (GeminiErrorDiagnostic & { canFallback: boolean }) | null = null;
 

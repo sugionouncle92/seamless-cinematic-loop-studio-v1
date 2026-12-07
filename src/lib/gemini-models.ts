@@ -144,16 +144,16 @@ function getModelFamilyRank(id: string): number {
   const lower = id.toLowerCase();
   let score = 0;
 
-  // Prefer newer generations detected from API
-  if (lower.includes("3.5")) score += 50;
-  else if (lower.includes("3.0") || lower.includes("gemini-3")) score += 45;
-  else if (lower.includes("2.5")) score += 40;
-  else if (lower.includes("2.0")) score += 30;
+  // Prefer stable GA 2.5 family first, then 3.x / 2.0 / 1.5
+  if (lower.includes("2.5")) score += 50;
+  else if (lower.includes("3.5")) score += 38;
+  else if (lower.includes("3.0") || lower.includes("gemini-3")) score += 36;
+  else if (lower.includes("2.0")) score += 32;
   else if (lower.includes("1.5")) score += 20;
 
   // Prefer stable releases over experimental/preview when equal
-  if (lower.includes("exp") || lower.includes("experimental")) score -= 8;
-  if (lower.includes("preview")) score -= 3;
+  if (lower.includes("exp") || lower.includes("experimental")) score -= 12;
+  if (lower.includes("preview")) score -= 8;
   if (lower.includes("latest")) score += 2;
 
   return score;
