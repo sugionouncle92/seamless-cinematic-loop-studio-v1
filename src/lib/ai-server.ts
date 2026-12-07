@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { MASTER_DIRECTOR_SYSTEM_PROMPT } from "@/data/knowledge-base";
 import {
@@ -20,7 +21,9 @@ import type {
   GeminiStatusBadge,
 } from "@/types/studio";
 
-const SERVER_CONFIG_PATH = path.join(process.cwd(), ".scls-ai-config.json");
+const PRIMARY_CONFIG_PATH = path.join(process.cwd(), ".scls-ai-config.json");
+const TMP_CONFIG_PATH = path.join(os.tmpdir(), ".scls-ai-config.json");
+let memoryServerConfig: ServerAIConfigFile | null = null;
 
 interface ServerAIConfigFile {
   geminiApiKey?: string;
@@ -36,14 +39,36 @@ interface ServerAIConfigFile {
   lastError?: GeminiErrorDiagnostic | null;
 }
 
-export function readServerAIConfig(): ServerAIConfigFile | null {
+function persistServerAIConfigFile(payload: ServerAIConfigFile): void {
+  memoryServerConfig = payload;
+  const serialized = JSON.stringify(payload, null, 2);
   try {
-    if (!fs.existsSync(SERVER_CONFIG_PATH)) return null;
-    const raw = fs.readFileSync(SERVER_CONFIG_PATH, "utf-8");
-    return JSON.parse(raw) as ServerAIConfigFile;
+    fs.writeFileSync(PRIMARY_CONFIG_PATH, serialized, "utf-8");
+    return;
   } catch {
-    return null;
+    // Read-only deployment filesystems (e.g. Netlify /var/task) fall back to os.tmpdir()
   }
+  try {
+    fs.writeFileSync(TMP_CONFIG_PATH, serialized, "utf-8");
+  } catch {
+    // Keep memoryServerConfig as fallback if filesystem is completely locked
+  }
+}
+
+export function readServerAIConfig(): ServerAIConfigFile | null {
+  for (const candidate of [PRIMARY_CONFIG_PATH, TMP_CONFIG_PATH]) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const raw = fs.readFileSync(candidate, "utf-8");
+        const parsed = JSON.parse(raw) as ServerAIConfigFile;
+        memoryServerConfig = parsed;
+        return parsed;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return memoryServerConfig;
 }
 
 export function writeServerAIConfig(data: {
@@ -74,7 +99,7 @@ export function writeServerAIConfig(data: {
     featureRouting: data.featureRouting,
     lastError: data.lastError ?? null,
   };
-  fs.writeFileSync(SERVER_CONFIG_PATH, JSON.stringify(payload, null, 2), "utf-8");
+  persistServerAIConfigFile(payload);
 }
 
 export function updateServerFeatureRouting(
@@ -89,27 +114,19 @@ export function updateServerFeatureRouting(
 ): void {
   const existing = readServerAIConfig();
   if (!existing?.geminiApiKey) return;
-  fs.writeFileSync(
-    SERVER_CONFIG_PATH,
-    JSON.stringify(
-      {
-        ...existing,
-        featureRouting: routing,
-        ...(engineStatus
-          ? {
-              validated: engineStatus.validated,
-              engineInitialized: engineStatus.engineInitialized,
-              engineState: engineStatus.engineState,
-              engineError: engineStatus.engineError ?? null,
-              lastValidatedAt: engineStatus.lastValidatedAt ?? new Date().toISOString(),
-            }
-          : {}),
-      },
-      null,
-      2
-    ),
-    "utf-8"
-  );
+  persistServerAIConfigFile({
+    ...existing,
+    featureRouting: routing,
+    ...(engineStatus
+      ? {
+          validated: engineStatus.validated,
+          engineInitialized: engineStatus.engineInitialized,
+          engineState: engineStatus.engineState,
+          engineError: engineStatus.engineError ?? null,
+          lastValidatedAt: engineStatus.lastValidatedAt ?? new Date().toISOString(),
+        }
+      : {}),
+  });
 }
 
 function markModelUnavailableInConfig(modelId: string, diag: GeminiErrorDiagnostic): void {
@@ -122,29 +139,24 @@ function markModelUnavailableInConfig(modelId: string, diag: GeminiErrorDiagnost
   );
   const availableOnly = updatedModels.filter((m) => m.availabilityStatus === "available");
   const nextRouting = selectIntelligentFeatureRouting(availableOnly, existing.featureRouting);
-  fs.writeFileSync(
-    SERVER_CONFIG_PATH,
-    JSON.stringify(
-      {
-        ...existing,
-        availableModels: updatedModels,
-        featureRouting: nextRouting,
-        lastError: diag,
-      },
-      null,
-      2
-    ),
-    "utf-8"
-  );
+  persistServerAIConfigFile({
+    ...existing,
+    availableModels: updatedModels,
+    featureRouting: nextRouting,
+    lastError: diag,
+  });
 }
 
 export function clearServerAIConfig(): void {
-  try {
-    if (fs.existsSync(SERVER_CONFIG_PATH)) {
-      fs.unlinkSync(SERVER_CONFIG_PATH);
+  memoryServerConfig = null;
+  for (const candidate of [PRIMARY_CONFIG_PATH, TMP_CONFIG_PATH]) {
+    try {
+      if (fs.existsSync(candidate)) {
+        fs.unlinkSync(candidate);
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 }
 
